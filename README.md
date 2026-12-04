@@ -46,6 +46,7 @@
   - [Configuring resources](#configuring-resources)
   - [Using a BatchSpanProcessor](#using-a-batchspanprocessor)
   - [Specifying a custom GRPC endpoint](#specifying-a-custom-grpc-endpoint)
+  - [Exporter headers](#exporter-headers)
 - [Questions?](#questions)
 - [Copyright, Patent, and License](#copyright-patent-and-license)
 
@@ -382,6 +383,12 @@ batch_processor = BatchSpanProcessor(
 )
 tracer_provider.add_span_processor(batch_processor)
 ```
+
+### Exporter headers
+
+`HTTPSpanExporter.headers` and `GRPCSpanExporter.headers` expose the exporter's
+raw header dictionary or sequence of `(name, value)` pairs. The value is cached
+on first access. It includes authentication credentials; do not log it.
 
 ## Questions?
 

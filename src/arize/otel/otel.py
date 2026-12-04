@@ -5,6 +5,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from enum import Enum
+from functools import cached_property
 from importlib.metadata import entry_points
 from typing import Any, Dict, List, Optional, Tuple, Type, Union
 import typing
@@ -22,6 +23,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
 )
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor
+from opentelemetry.sdk.trace import TracerProvider as _SdkTracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor as _BatchSpanProcessor
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SpanExporter
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor as _SimpleSpanProcessor
@@ -332,14 +334,17 @@ class TracerProvider(_TracerProvider):
             endpoint = get_env_collector_endpoint() or Endpoint.ARIZE
         _validate_inputs(space_id, api_key, project_name, endpoint, transport)
 
-        sig = _get_class_signature(_TracerProvider)
+        # Bind against the OpenTelemetry SDK signature, where `resource` is a real
+        # parameter. The OpenInference base class takes (*args, config=None, **kwargs),
+        # so a resource set on its bound arguments is silently dropped.
+        config = kwargs.pop("config", None)
+        sig = _get_class_signature(_SdkTracerProvider)
         bound_args = sig.bind_partial(*args, **kwargs)
-        bound_args.apply_defaults()
         if bound_args.arguments.get("resource") is None:
             bound_args.arguments["resource"] = Resource.create(
                 {PROJECT_NAME: project_name}
             )
-        super().__init__(*bound_args.args, **bound_args.kwargs)
+        super().__init__(*bound_args.args, config=config, **bound_args.kwargs)
 
         self._default_processor = False
         if transport == Transport.HTTP:
@@ -399,7 +404,7 @@ class TracerProvider(_TracerProvider):
                         processor_name = span_processor.__class__.__name__
                         endpoint = exporter._endpoint
                         transport = _exporter_transport(exporter)
-                        headers = _printable_headers(exporter._headers)
+                        headers = _printable_headers(_exporter_headers(exporter))
                 else:
                     processor_name = "Multiple Span Processors"
                     endpoint = "Multiple Span Exporters"
@@ -885,7 +890,30 @@ class HTTPSpanExporter(_HTTPSpanExporter):
 
         if bound_args.arguments.get("endpoint") is None:
             bound_args.arguments["endpoint"] = endpoint
+        bound_args.arguments["endpoint"] = _http_traces_endpoint(
+            bound_args.arguments["endpoint"]
+        )
         super().__init__(*bound_args.args, **bound_args.kwargs)
+
+    @cached_property
+    def headers(self) -> Any:
+        """Return the cached, unredacted header dictionary or sequence of pairs."""
+        return _exporter_headers(self)
+
+
+def _http_traces_endpoint(endpoint: EndpointType) -> str:
+    """Return the OTLP/HTTP traces URL for an Arize endpoint.
+
+    The `Endpoint` values are base URLs, which gRPC uses as they are. OTLP/HTTP
+    needs the full traces URL: Arize AX discards spans posted to the base URL.
+    Always return a plain string, because `requests` builds the URL with `str()`,
+    and `str()` of an `Endpoint` member is its name ('Endpoint.ARIZE'), not its URL.
+    Custom endpoints are returned unchanged.
+    """
+    url = endpoint.value if isinstance(endpoint, Endpoint) else str(endpoint)
+    if url.rstrip("/") in {member.value for member in Endpoint}:
+        return url.rstrip("/") + "/traces"
+    return url
 
 
 class GRPCSpanExporter(_GRPCSpanExporter):
@@ -961,6 +989,19 @@ class GRPCSpanExporter(_GRPCSpanExporter):
         if bound_args.arguments.get("endpoint") is None:
             bound_args.arguments["endpoint"] = endpoint
         super().__init__(*bound_args.args, **bound_args.kwargs)
+
+    @cached_property
+    def headers(self) -> Any:
+        """Return the cached, unredacted header dictionary or sequence of pairs."""
+        return _exporter_headers(self)
+
+
+def _exporter_headers(exporter: SpanExporter) -> Any:
+    # OTel HTTP 1.45.0+ stores headers on the client instead of the exporter.
+    for obj in (exporter, getattr(exporter, "_client", None)):
+        if headers := getattr(obj, "_headers", None):
+            return headers
+    return {}
 
 
 def _exporter_transport(exporter: SpanExporter) -> str:

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.2](https://github.com/Arize-ai/arize/compare/arize-otel-python/v0.14.1...arize-otel-python/v0.14.2) (2026-12-04)
+
+
+### 🐛 Bug Fixes
+
+* **arize-otel:** keep project name on directly constructed TracerProvider ([#97903](https://github.com/Arize-ai/arize/issues/97903)) ([8045b9b](https://github.com/Arize-ai/arize/commit/8045b9b056cf27db2811f6261a846405f8087ba9))
+* **arize-otel:** send OTLP/HTTP spans to the full traces URL ([#97908](https://github.com/Arize-ai/arize/issues/97908)) ([782feca](https://github.com/Arize-ai/arize/commit/782feca2aa11ea28705f2ada5d36580638a27f63))
+
 ## [0.14.1](https://github.com/Arize-ai/arize/compare/arize-otel-python/v0.14.0...arize-otel-python/v0.14.1) (2026-09-26)
 
 

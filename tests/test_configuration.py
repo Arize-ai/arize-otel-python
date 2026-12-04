@@ -112,7 +112,7 @@ def test_configuration_rotates_after_import(
         instance = _construct(entry_point, **kwargs)
         try:
             exporter = _exporter(instance)
-            headers = _headers_as_dict(exporter._headers)
+            headers = _headers_as_dict(exporter.headers)
             assert headers["authorization"] == "synthetic-" + suffix
             expected_space = (
                 "config-space"
@@ -152,7 +152,7 @@ def test_explicit_configuration_overrides_environment(entry_point, configured_en
     try:
         exporter = _exporter(instance)
         assert (
-            _headers_as_dict(exporter._headers)["authorization"]
+            _headers_as_dict(exporter.headers)["authorization"]
             == "synthetic-explicit-key"
         )
         assert "explicit.example" in exporter._endpoint
@@ -188,7 +188,64 @@ def test_empty_environment_endpoint_uses_default(endpoint, configured_env, monke
         monkeypatch.setenv("ARIZE_COLLECTOR_ENDPOINT", endpoint)
     exporter = otel.HTTPSpanExporter()
     try:
-        assert exporter._endpoint == otel.Endpoint.ARIZE.value
+        assert exporter._endpoint == otel.Endpoint.ARIZE.value + "/traces"
+    finally:
+        exporter.shutdown()
+
+
+def _http_endpoint(**kwargs):
+    exporter = otel.HTTPSpanExporter(**kwargs)
+    try:
+        return exporter._endpoint
+    finally:
+        exporter.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        (otel.Endpoint.ARIZE, "https://otlp.arize.com/v1/traces"),
+        (otel.Endpoint.ARIZE_EUROPE, "https://otlp.eu-west-1a.arize.com/v1/traces"),
+        ("https://otlp.arize.com/v1", "https://otlp.arize.com/v1/traces"),
+        ("https://otlp.arize.com/v1/", "https://otlp.arize.com/v1/traces"),
+        ("https://otlp.arize.com/v1/traces", "https://otlp.arize.com/v1/traces"),
+        ("https://collector.example/v1", "https://collector.example/v1"),
+    ],
+)
+def test_http_exporter_uses_traces_url_for_arize_endpoints(endpoint, expected, configured_env):
+    resolved = _http_endpoint(endpoint=endpoint)
+    # A plain str: requests builds the URL with str(), and str() of an Endpoint
+    # member is its name ('Endpoint.ARIZE'), not its URL.
+    assert type(resolved) is str
+    assert resolved == expected
+
+
+def test_http_exporter_maps_arize_endpoint_from_env(configured_env, monkeypatch):
+    monkeypatch.setenv("ARIZE_COLLECTOR_ENDPOINT", otel.Endpoint.ARIZE_EUROPE.value)
+    assert _http_endpoint() == "https://otlp.eu-west-1a.arize.com/v1/traces"
+
+
+def test_register_http_transport_uses_traces_url(configured_env, monkeypatch):
+    monkeypatch.delenv("ARIZE_COLLECTOR_ENDPOINT")
+    provider = otel.register(
+        transport=otel.Transport.HTTP,
+        set_global_tracer_provider=False,
+        verbose=False,
+        batch=False,
+    )
+    try:
+        exporter = _exporter(provider)
+        assert type(exporter._endpoint) is str
+        assert exporter._endpoint == "https://otlp.arize.com/v1/traces"
+    finally:
+        provider.shutdown()
+
+
+def test_grpc_exporter_endpoint_is_unchanged(configured_env, monkeypatch):
+    monkeypatch.delenv("ARIZE_COLLECTOR_ENDPOINT")
+    exporter = otel.GRPCSpanExporter()
+    try:
+        assert exporter._endpoint == "otlp.arize.com"
     finally:
         exporter.shutdown()
 
@@ -222,7 +279,7 @@ def test_routing_keeps_configuration_when_processor_creation_is_delayed(
         monkeypatch.setenv("ARIZE_COLLECTOR_ENDPOINT", "https://rotated.example/v1")
         exporter = _exporter(provider)
         assert (
-            _headers_as_dict(exporter._headers)["authorization"]
+            _headers_as_dict(exporter.headers)["authorization"]
             == "synthetic-config-key"
         )
         assert "collector.example" in exporter._endpoint
@@ -241,11 +298,79 @@ def test_positional_exporter_endpoint_takes_precedence(configured_env):
         grpc.shutdown()
 
 
+@pytest.mark.parametrize("endpoint", [otel.Endpoint.ARIZE, "https://otlp.arize.com/v1"])
+def test_positional_arize_endpoint_uses_traces_url(endpoint, configured_env):
+    exporter = otel.HTTPSpanExporter(endpoint)
+    try:
+        assert type(exporter._endpoint) is str
+        assert exporter._endpoint == "https://otlp.arize.com/v1/traces"
+    finally:
+        exporter.shutdown()
+
+
 def test_explicit_resource_takes_precedence(configured_env):
     resource = Resource.create({otel.PROJECT_NAME: "resource-project"})
     provider = otel.TracerProvider(resource=resource, verbose=False)
     try:
         assert provider.resource.attributes[otel.PROJECT_NAME] == "resource-project"
+    finally:
+        provider.shutdown()
+
+
+def test_tracer_provider_sets_project_name_argument(configured_env):
+    provider = otel.TracerProvider(project_name="argument-project", verbose=False)
+    try:
+        assert provider.resource.attributes[otel.PROJECT_NAME] == "argument-project"
+    finally:
+        provider.shutdown()
+
+
+def test_tracer_provider_reads_project_name_from_env(configured_env):
+    provider = otel.TracerProvider(verbose=False)
+    try:
+        assert provider.resource.attributes[otel.PROJECT_NAME] == "config-project"
+    finally:
+        provider.shutdown()
+
+
+def test_tracer_provider_project_name_reaches_spans(configured_env):
+    provider = otel.TracerProvider(project_name="span-project", verbose=False)
+    try:
+        span = provider.get_tracer(__name__).start_span("project-check")
+        span.end()
+        assert span.resource.attributes[otel.PROJECT_NAME] == "span-project"
+    finally:
+        provider.shutdown()
+
+
+def test_explicit_positional_resource_takes_precedence(configured_env):
+    resource = Resource.create({otel.PROJECT_NAME: "positional-project"})
+    provider = otel.TracerProvider(None, resource, verbose=False)
+    try:
+        assert provider.resource.attributes[otel.PROJECT_NAME] == "positional-project"
+    finally:
+        provider.shutdown()
+
+
+def test_tracer_provider_passes_other_arguments_through(configured_env):
+    from openinference.instrumentation import TraceConfig
+    from opentelemetry.sdk.trace import SpanLimits
+    from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
+
+    config = TraceConfig(hide_inputs=True)
+    limits = SpanLimits(max_attributes=7)
+    provider = otel.TracerProvider(
+        project_name="argument-project",
+        sampler=ALWAYS_OFF,
+        span_limits=limits,
+        config=config,
+        verbose=False,
+    )
+    try:
+        assert provider.resource.attributes[otel.PROJECT_NAME] == "argument-project"
+        assert provider.sampler is ALWAYS_OFF
+        assert provider._span_limits is limits
+        assert provider._oi_trace_config is config
     finally:
         provider.shutdown()
 
